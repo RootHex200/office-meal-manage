@@ -1,122 +1,172 @@
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 
-void main() {
-  runApp(const MyApp());
+import 'meal_home.dart';
+import 'meal_service.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  const projectId = String.fromEnvironment('FIREBASE_PROJECT_ID');
+  const appId = String.fromEnvironment('FIREBASE_APP_ID');
+  const apiKey = String.fromEnvironment('FIREBASE_API_KEY');
+  const senderId = String.fromEnvironment('FIREBASE_MESSAGING_SENDER_ID');
+  const serverClientId = String.fromEnvironment('GOOGLE_SERVER_CLIENT_ID');
+
+  String? setupError;
+  if ([projectId, appId, apiKey, senderId, serverClientId].contains('')) {
+    setupError = 'This build needs its office Firebase configuration.';
+  } else {
+    try {
+      await Firebase.initializeApp(
+        options: const FirebaseOptions(
+          projectId: projectId,
+          appId: appId,
+          apiKey: apiKey,
+          messagingSenderId: senderId,
+        ),
+      );
+      await GoogleSignIn.instance.initialize(serverClientId: serverClientId);
+    } catch (error) {
+      debugPrint('Office Meals startup failed: ${error.runtimeType}');
+      setupError = 'Could not initialize sign-in. Check the app configuration.';
+    }
+  }
+  runApp(OfficeMealsApp(setupError: setupError));
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class OfficeMealsApp extends StatelessWidget {
+  const OfficeMealsApp({super.key, this.setupError});
 
-  // This widget is the root of your application.
+  final String? setupError;
+
   @override
   Widget build(BuildContext context) {
+    final colors =
+        ColorScheme.fromSeed(
+          seedColor: const Color(0xffb58af4),
+          brightness: Brightness.dark,
+        ).copyWith(
+          surface: const Color(0xff121526),
+          surfaceContainer: const Color(0xff22263b),
+          primary: const Color(0xffcba7ff),
+          onPrimary: const Color(0xff261340),
+        );
     return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
-      ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      debugShowCheckedModeBanner: false,
+      title: 'Office Meals',
+      theme: ThemeData(colorScheme: colors, useMaterial3: true),
+      home: setupError == null
+          ? const _Session()
+          : Scaffold(
+              appBar: AppBar(title: const Text('Office Meals')),
+              body: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(setupError!, textAlign: TextAlign.center),
+                ),
+              ),
+            ),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
+class _Session extends StatefulWidget {
+  const _Session();
 
   @override
-  State<MyHomePage> createState() => _MyHomePageState();
+  State<_Session> createState() => _SessionState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+class _SessionState extends State<_Session> {
+  late final _auth = FirebaseAuth.instance;
+  late final _sessions = _auth.authStateChanges();
+  late final _service = FirebaseMealService();
+  bool _busy = false;
+  String? _error;
 
-  void _incrementCounter() {
+  Future<void> _changeSession(Future<void> Function() action) async {
+    if (_busy) return;
     setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
+      _busy = true;
+      _error = null;
     });
+    try {
+      await action();
+    } on GoogleSignInException catch (error) {
+      if (error.code != GoogleSignInExceptionCode.canceled && mounted) {
+        setState(() => _error = 'Google sign-in failed. Please try again.');
+      }
+    } on FirebaseAuthException catch (error) {
+      if (mounted) setState(() => _error = error.message ?? 'Sign-in failed.');
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Could not change your session.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
+
+  Future<void> _signIn() => _changeSession(() async {
+    final account = await GoogleSignIn.instance.authenticate();
+    final idToken = account.authentication.idToken;
+    if (idToken == null) throw StateError('Missing Google ID token');
+    await _auth.signInWithCredential(
+      GoogleAuthProvider.credential(idToken: idToken),
+    );
+  });
+
+  Future<void> _signOut() => _changeSession(() async {
+    await GoogleSignIn.instance.signOut();
+    await _auth.signOut();
+  });
 
   @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
-    return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
-      ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
-          children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
+    return StreamBuilder<User?>(
+      stream: _sessions,
+      builder: (context, snapshot) {
+        final user = snapshot.data;
+        if (user != null) {
+          return MealHome(
+            key: ValueKey(user.uid),
+            service: _service,
+            onSignOut: _busy ? null : _signOut,
+            sessionError: _error,
+          );
+        }
+        return Scaffold(
+          appBar: AppBar(title: const Text('Office Meals')),
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.room_service_outlined,
+                    size: 48,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('Use your office Google account.'),
+                  if (_error != null)
+                    Text(_error!, textAlign: TextAlign.center),
+                  const SizedBox(height: 16),
+                  if (snapshot.connectionState == ConnectionState.waiting ||
+                      _busy)
+                    const CircularProgressIndicator()
+                  else
+                    FilledButton(
+                      onPressed: _signIn,
+                      child: const Text('Sign in with Google'),
+                    ),
+                ],
+              ),
             ),
-          ],
-        ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
-      ),
+          ),
+        );
+      },
     );
   }
 }
