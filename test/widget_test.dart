@@ -1,30 +1,91 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
-import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:meal_management/meal_home.dart';
+import 'package:meal_management/meal_service.dart';
 
-import 'package:meal_management/main.dart';
+class TestMealService implements MealService {
+  bool on = false;
+  MealSource source = MealSource.schedule;
+  Set<int> schedule = {1, 3};
+  Duration untilCutoff = const Duration(minutes: 15);
+  bool admin = true;
+
+  @override
+  Future<OfficeMeals> load() async => OfficeMeals(
+    date: '2026-12-01',
+    untilCutoff: untilCutoff,
+    admin: admin,
+    mine: MealChoice(on, source),
+    schedule: schedule,
+    roster: [RosterMeal('person', 'Ayesha', MealChoice(on, source))],
+  );
+
+  @override
+  Future<void> setMeal(String date, bool on, {String? memberId}) async {
+    expect(date, '2026-12-01');
+    this.on = on;
+    source = memberId == null ? MealSource.member : MealSource.admin;
+  }
+
+  @override
+  Future<void> setSchedule(String date, Set<int> days) async {
+    schedule = {...days};
+  }
+}
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  Future<void> open(WidgetTester tester, TestMealService service) async {
+    await tester.pumpWidget(MaterialApp(home: MealHome(service: service)));
+    await tester.pumpAndSettle();
+  }
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+  testWidgets('today switch updates the admin count and admin override wins', (
+    tester,
+  ) async {
+    final service = TestMealService();
+    await open(tester, service);
+    await tester.tap(find.byType(SwitchListTile));
+    await tester.pumpAndSettle();
+    expect(find.text('On · Changed for today'), findsOneWidget);
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+    await tester.tap(find.text('Admin'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 1'), findsOneWidget);
+    await tester.tap(find.byType(SwitchListTile));
+    await tester.pumpAndSettle();
+    expect(find.text('0 / 1'), findsOneWidget);
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    await tester.tap(find.text('Today'));
+    await tester.pumpAndSettle();
+    expect(find.text('Off · Set by admin'), findsOneWidget);
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).onChanged,
+      isNull,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('members can save weekdays after the daily switch locks', (
+    tester,
+  ) async {
+    final service = TestMealService()
+      ..admin = false
+      ..untilCutoff = Duration.zero;
+    await open(tester, service);
+    expect(find.text('Admin'), findsNothing);
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).onChanged,
+      isNull,
+    );
+
+    await tester.tap(find.text('Schedule'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tue'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save schedule'));
+    await tester.pumpAndSettle();
+    expect(service.schedule, {1, 2, 3});
+    expect(service.on, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }
